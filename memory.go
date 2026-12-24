@@ -72,7 +72,8 @@ func decodeMemory(format string, r io.ReaderAt, size int64, cfg image.Config) (n
 // stopped before the end of the file, which a file cut short does not.
 func walkJPEG(r io.ReaderAt, size int64, fn func(marker byte, data []byte) bool) error {
 	b := bufio.NewReaderSize(io.NewSectionReader(r, 2, max(size-2, 0)), 1<<16)
-	for {
+	// Every turn takes a byte or returns, so size turns reach the end.
+	for range size {
 		c, err := b.ReadByte()
 		if err != nil {
 			return beforeTheEnd(err)
@@ -106,6 +107,7 @@ func walkJPEG(r io.ReaderAt, size int64, fn func(marker byte, data []byte) bool)
 		}
 		_, _ = b.Discard(length)
 	}
+	return nil
 }
 
 // beforeTheEnd keeps the errors which are not the end of the data.

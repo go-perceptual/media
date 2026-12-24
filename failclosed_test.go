@@ -188,6 +188,34 @@ func (f failingFrom) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+// The read between two markers reports its error too.
+func TestJPEGFirstReadErrorIsReported(t *testing.T) {
+	boom := errors.New("boom")
+	r := failingFrom{[]byte("\xff\xd8"), 2, boom}
+	err := walkJPEG(r, 64, func(byte, []byte) bool { return true })
+	if !errors.Is(err, boom) || !errors.Is(err, ErrUnsupportedImage) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A chunk header that cannot be read refuses, even with the picture already seen.
+func TestWebPUnreadableChunkIsRefused(t *testing.T) {
+	b := []byte("RIFF\x00\x00\x00\x00WEBPVP8L\x00\x00\x00\x00")
+	boom := errors.New("boom")
+	for name, c := range map[string]struct {
+		r    io.ReaderAt
+		want error
+	}{
+		"failed read": {failingFrom{b, int64(len(b)), boom}, boom},
+		"short read":  {bytes.NewReader(b), io.EOF},
+	} {
+		n, err := webpMemory(c.r, int64(len(b))+8, 4, 4)
+		if !errors.Is(err, ErrUnsupportedImage) || !errors.Is(err, c.want) {
+			t.Errorf("%s: %d bytes counted, %v", name, n, err)
+		}
+	}
+}
+
 // A walk cut by a read error has not seen the file: what follows may say the
 // picture is converted, or has more scans.
 func TestJPEGReadErrorIsNotTheEndOfTheFile(t *testing.T) {
