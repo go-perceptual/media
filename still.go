@@ -236,7 +236,7 @@ func inspect(r io.ReaderAt, size int64, lim Limits) (ImageInfo, error) {
 		cfg, err = webp.DecodeConfig(whole())
 		orientation = webpOrientation(r, size)
 	case FormatTIFF:
-		var dir ifd
+		var dir *ifd
 		if dir, err = readIFD(r); err != nil {
 			break
 		}

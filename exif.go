@@ -34,12 +34,13 @@ type ifd struct {
 }
 
 // readIFD reads the first directory only. Its cost is bounded by the 16-bit
-// entry count: under 800 KiB.
-func readIFD(r io.ReaderAt) (ifd, error) {
+// entry count: under 800 KiB. A directory that cannot be read is nil, so that
+// it cannot be taken for one without tags.
+func readIFD(r io.ReaderAt) (*ifd, error) {
 	var hdr [10]byte
 	n, _ := r.ReadAt(hdr[:], 0)
 	if n < 8 {
-		return ifd{}, errBadTIFF
+		return nil, errBadTIFF
 	}
 	var order binary.ByteOrder
 	switch string(hdr[:4]) {
@@ -48,18 +49,18 @@ func readIFD(r io.ReaderAt) (ifd, error) {
 	case "MM\x00*":
 		order = binary.BigEndian
 	default:
-		return ifd{}, errBadTIFF
+		return nil, errBadTIFF
 	}
 	at := int64(order.Uint32(hdr[4:8]))
 	var count [2]byte
 	if _, err := r.ReadAt(count[:], at); err != nil {
-		return ifd{}, errBadTIFF
+		return nil, errBadTIFF
 	}
 	entries := make([]byte, 12*int(order.Uint16(count[:])))
 	if n, _ := r.ReadAt(entries, at+2); n != len(entries) {
-		return ifd{}, errBadTIFF
+		return nil, errBadTIFF
 	}
-	d := ifd{tags: map[uint16]uint32{}, cr2: n == 10 && string(hdr[8:10]) == "CR"}
+	d := &ifd{tags: map[uint16]uint32{}, cr2: n == 10 && string(hdr[8:10]) == "CR"}
 	for e := entries; len(e) >= 12; e = e[12:] {
 		var v uint32
 		switch order.Uint16(e[2:]) {

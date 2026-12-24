@@ -137,8 +137,14 @@ func main() {
 	})
 	// sips carries the EXIF orientation over as an irot property.
 	run("sips", "-s", "format", "heic", p("turned.jpg"), "--out", p("turned.heic"))
-	if err := os.Remove(p("scene.png")); err != nil {
-		log.Fatal(err)
+	// Just over two 512-pixel tiles each way: if written as a grid, its tiles
+	// are more than twice the picture.
+	write(p("grid.png"), func(w io.Writer) error { return png.Encode(w, image.NewGray(image.Rect(0, 0, 1030, 1030))) })
+	run("sips", "-s", "format", "heic", p("grid.png"), "--out", p("grid.heic"))
+	for _, name := range []string{"scene.png", "grid.png"} {
+		if err := os.Remove(p(name)); err != nil {
+			log.Fatal(err)
+		}
 	}
 	fmt.Println("written", *dir)
 }

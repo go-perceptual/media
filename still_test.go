@@ -7,8 +7,11 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/gif"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -393,6 +396,86 @@ func TestOrient(t *testing.T) {
 func TestDecoderPanicBecomesError(t *testing.T) {
 	if _, err := decodeStill(nil, FormatPNG, Limits{}); err == nil {
 		t.Error("no error")
+	}
+}
+
+type failingReaderAt struct{ err error }
+
+func (f failingReaderAt) ReadAt([]byte, int64) (int, error) { return 0, f.err }
+
+func TestReadErrorsAreReported(t *testing.T) {
+	boom := errors.New("boom")
+	if _, err := inspect(failingReaderAt{boom}, 64, DefaultLimits()); !errors.Is(err, boom) {
+		t.Errorf("inspect: %v", err)
+	}
+	absent := filepath.Join(t.TempDir(), "absent.tiff")
+	if ok, err := isStill(absent, []byte("II*\x00\x08\x00\x00\x00")); ok || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("isStill: %v, %v", ok, err)
+	}
+}
+
+func TestUnreadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() <= 0 {
+		t.Skip("file modes do not refuse the read here")
+	}
+	p := tmpFile(t, readStill(t, "scene.jpg"))
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImageConfig(p, Limits{}); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("%v", err)
+	}
+}
+
+// A directory that stops short is an error, never a directory without tags.
+func TestTruncatedDirectory(t *testing.T) {
+	for name, s := range map[string]string{
+		"short header":     "II*\x00",
+		"offset past end":  "II*\x00\xff\xff\xff\x00",
+		"missing entries":  "II*\x00\x08\x00\x00\x00\x05\x00",
+		"not a TIFF magic": "XXXXXXXXXX",
+	} {
+		if d, err := readIFD(bytes.NewReader([]byte(s))); d != nil || err == nil {
+			t.Errorf("%s: %v, %v", name, d, err)
+		}
+	}
+	// Too short a header is refused before anything is sized from it.
+	r := bytes.NewReader([]byte("II*\x00"))
+	if n := testing.AllocsPerRun(20, func() { _, _ = readIFD(r) }); n > 1 {
+		t.Errorf("short header: %v allocations", n)
+	}
+}
+
+func TestHeaderBounds(t *testing.T) {
+	empty := tmpFile(t, []byte("GIF89a\x00\x00\x05\x00\x00\x00\x00"))
+	if _, err := ImageConfig(empty, Limits{}); !errors.Is(err, ErrUnsupportedImage) {
+		t.Errorf("no width: %v", err)
+	}
+	// A paletted picture takes one byte a pixel.
+	var b bytes.Buffer
+	if err := gif.Encode(&b, image.NewPaletted(image.Rect(0, 0, 10, 10), color.Palette{color.Black, color.White}), nil); err != nil {
+		t.Fatal(err)
+	}
+	p := tmpFile(t, b.Bytes())
+	if _, err := ImageConfig(p, Limits{MaxMemory: 100}); err != nil {
+		t.Errorf("paletted: %v", err)
+	}
+	if _, err := ImageConfig(p, Limits{MaxMemory: 99}); !errors.Is(err, ErrImageTooLarge) {
+		t.Errorf("paletted, one byte short: %v", err)
+	}
+	// grid.heic is 1030x1030 (1060900 pixels) coded as 2359296: within
+	// MaxPixels as a picture, and over twice it as work.
+	if _, err := ImageConfig(still("grid.heic"), Limits{MaxPixels: 1179647}); !errors.Is(err, ErrImageTooLarge) {
+		t.Errorf("grid over the work limit: %v", err)
+	}
+	if info, err := ImageConfig(still("grid.heic"), Limits{MaxPixels: 1179648}); err != nil || info.Width != 1030 || info.Height != 1030 {
+		t.Errorf("grid at the work limit: %+v, %v", info, err)
+	}
+	img := image.NewGray(image.Rect(0, 0, 2, 3))
+	for _, o := range []int{0, 9} {
+		if orient(img, o) != image.Image(img) {
+			t.Errorf("orientation %d changed the picture", o)
+		}
 	}
 }
 
