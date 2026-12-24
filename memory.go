@@ -39,6 +39,8 @@ func decodeMemory(format string, r io.ReaderAt, size int64, cfg image.Config) (n
 		if interlaced { // the passes live beside the picture, the last is half of it
 			need += need / 2
 		}
+		// Two rows of at most 8 bytes a pixel, allocated before any is read.
+		need += 2 * (8*w + 1)
 		return need, bpp
 	case FormatGIF:
 		// The frame, its copy when interlaced, and the screen it is laid on.
@@ -103,11 +105,13 @@ func jpegMemory(r io.ReaderAt, size int64, cfg image.Config) int64 {
 	walkJPEG(r, size, func(marker byte, data []byte) bool {
 		switch marker {
 		case 0xc0, 0xc1, 0xc2:
-			sof, progressive = append([]byte(nil), data...), marker == 0xc2
+			if sof == nil { // the decoder refuses a second one, too late
+				sof, progressive = append([]byte(nil), data...), marker == 0xc2
+			}
 		case 0xee:
 			adobe = adobe || len(data) >= 12 && string(data[:5]) == "Adobe"
 		}
-		return marker != 0xda
+		return true // an Adobe segment counts wherever it is
 	})
 	n := 0
 	if len(sof) >= 6 {
@@ -185,7 +189,8 @@ func pngLayout(r io.ReaderAt, size int64) (bpp int64, interlaced bool) {
 func webpMemory(r io.ReaderAt, size, w, h int64) int64 {
 	var lossless, alpha, packedAlpha bool
 	var head [9]byte
-	for at, i := int64(12), 0; i < maxSegments && at+8 <= size; i++ {
+	at, i := int64(12), 0
+	for ; i < maxSegments && at+8 <= size; i++ {
 		n, _ := r.ReadAt(head[:], at)
 		if n < 8 {
 			break
@@ -200,9 +205,13 @@ func webpMemory(r io.ReaderAt, size, w, h int64) int64 {
 		length := int64(binary.LittleEndian.Uint32(head[4:8]))
 		at += 8 + length + length&1
 	}
-	// A lossless stream is decoded into 4 bytes per pixel, and its colour index
-	// transform writes a second such buffer.
-	l := 8*w*h + vp8lTables(size)
+	if i == maxSegments { // chunks left unread: assume the worst
+		alpha, packedAlpha = true, true
+	}
+	// A lossless stream is decoded into 4 bytes per pixel. Its colour index
+	// transform writes a second such buffer beside one at most half as wide, and
+	// the images of the other transforms are under one byte per pixel.
+	l := 7*w*h + vp8lTables(size)
 	if lossless {
 		return l
 	}
@@ -309,7 +318,7 @@ func checkTIFF(r io.ReaderAt, size int64, cfg image.Config) error {
 		case 8, 32946: // Deflate
 			z, err := zlib.NewReader(block)
 			if err != nil {
-				return nil
+				continue // the decoder reads in another order: check the rest
 			}
 			got, _ = io.Copy(io.Discard, io.LimitReader(z, t.blockBytes+1))
 			_ = z.Close()

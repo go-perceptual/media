@@ -36,7 +36,8 @@ const (
 var errBadTIFF = errors.New("media: malformed TIFF directory")
 
 // ifd is the first image file directory of a TIFF structure: for each tag, the
-// first value of a BYTE, SHORT or LONG entry (0 for other types).
+// first value of a BYTE, SHORT or LONG entry, where x/image/tiff reads it (0
+// for other types and for an entry without one).
 type ifd struct {
 	order   binary.ByteOrder
 	tags    map[uint16]uint32
@@ -83,6 +84,22 @@ func (d ifd) values(r io.ReaderAt, size int64, tag uint16, most int64) []uint32 
 	return v
 }
 
+// first is the first value of an entry: in it when all of them fit in its four
+// bytes, else where those point.
+func (d ifd) first(r io.ReaderAt, e []byte) uint32 {
+	kind, count := d.order.Uint16(e[2:]), int64(d.order.Uint32(e[4:]))
+	if count == 0 {
+		return 0
+	}
+	raw := e[8:12]
+	if count*typeSize(kind) > 4 {
+		var b [4]byte // what cannot be read stays 0: the decoder refuses it
+		_, _ = r.ReadAt(b[:typeSize(kind)], int64(d.order.Uint32(raw)))
+		raw = b[:]
+	}
+	return d.value(kind, raw)
+}
+
 func (d ifd) value(kind uint16, b []byte) uint32 {
 	switch kind {
 	case 1:
@@ -125,7 +142,7 @@ func readIFD(r io.ReaderAt) (*ifd, error) {
 	d := &ifd{order: order, tags: map[uint16]uint32{}, entries: map[uint16][]byte{}, cr2: n == 10 && string(hdr[8:10]) == "CR"}
 	for e := entries; len(e) >= 12; e = e[12:] {
 		tag := order.Uint16(e)
-		d.tags[tag] = d.value(order.Uint16(e[2:]), e[8:])
+		d.tags[tag] = d.first(r, e[:12])
 		d.entries[tag] = e[:12]
 	}
 	return d, nil

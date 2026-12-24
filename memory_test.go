@@ -305,6 +305,7 @@ func TestMemoryEstimates(t *testing.T) {
 		return pngBytes(t, 64, 64, depth, kind, interlace, extra, 64*(1+64*8))
 	}
 	const strip = 4*n + 16 // the block buffer and the block table of a gray TIFF
+	const rows = 2 * (8*64 + 1)
 	// A frame header alone: all that is read before the estimate.
 	sof := func(components byte, adobe bool) []byte {
 		b := []byte{0xff, 0xd8}
@@ -332,18 +333,18 @@ func TestMemoryEstimates(t *testing.T) {
 		{"RGB JPEG", sof(3, true), 3*n + 4*n},
 		{"CMYK JPEG", sof(4, true), 3*n + n + 4*n},
 		{"WebP with raw alpha", alpha(0), n*3/2 + n},
-		{"WebP with packed alpha", alpha(1), n*3/2 + n + 8*n + vp8lTables(int64(len(alpha(1))))},
-		{"gray PNG", png(8, 0, 0), n},
-		{"gray PNG with tRNS", png(8, 0, 0, "tRNS"), 4 * n},
-		{"Gray16 PNG", png(16, 0, 0), 2 * n},
-		{"Gray16 PNG with tRNS", png(16, 0, 0, "tRNS"), 8 * n},
-		{"RGB PNG", png(8, 2, 0), 4 * n},
-		{"deep RGBA PNG", png(16, 6, 0), 8 * n},
-		{"interlaced RGBA PNG", png(8, 6, 1), 6 * n},
-		{"paletted PNG", png(8, 3, 0, "PLTE"), n},
+		{"WebP with packed alpha", alpha(1), n*3/2 + n + 7*n + vp8lTables(int64(len(alpha(1))))},
+		{"gray PNG", png(8, 0, 0), n + rows},
+		{"gray PNG with tRNS", png(8, 0, 0, "tRNS"), 4*n + rows},
+		{"Gray16 PNG", png(16, 0, 0), 2*n + rows},
+		{"Gray16 PNG with tRNS", png(16, 0, 0, "tRNS"), 8*n + rows},
+		{"RGB PNG", png(8, 2, 0), 4*n + rows},
+		{"deep RGBA PNG", png(16, 6, 0), 8*n + rows},
+		{"interlaced RGBA PNG", png(8, 6, 1), 6*n + rows},
+		{"paletted PNG", png(8, 3, 0, "PLTE"), n + rows},
 		{"GIF", goGIF(t, image.Rect(0, 0, 64, 64), image.Rect(0, 0, 64, 64)), 6 * n},
 		{"lossy WebP", read("scene.webp"), 384 * 256 * 3 / 2},
-		{"lossless WebP", read("lossless.webp"), 8*384*256 + vp8lTables(webpSize("lossless.webp"))},
+		{"lossless WebP", read("lossless.webp"), 7*384*256 + vp8lTables(webpSize("lossless.webp"))},
 		{"gray TIFF", oneStripTIFF(64, 64, 1, make([]byte, n)), n + strip},
 		{"turned gray TIFF", grayTIFF(64, 64, make([]byte, n), entry{274, 3, 3}), n + strip + n},
 		{"RGB TIFF", rgbTIFF(64, 64), 4*n + 12*n + 16},
@@ -370,7 +371,7 @@ func TestAcceptedPicturesStayWithinTheEstimate(t *testing.T) {
 		{"deflate gray TIFF", oneStripTIFF(2048, 2048, 8, zlibZeros(t, n)), 5*n + 16},
 		{"raw RGB TIFF", rgbTIFF(2048, 2048), 4*n + 12*n + 16},
 		{"progressive JPEG", progressiveJPEG(2048, 2048, 0), 15 * n},
-		{"Gray16 tRNS PNG", trnsPNG(t, 2048, 2048), 8 * n},
+		{"Gray16 tRNS PNG", trnsPNG(t, 2048, 2048), 8*n + 2*(8*2048+1)},
 		{"turned JPEG", withOrientation(goJPEG(t, image.NewRGBA(image.Rect(0, 0, 2048, 2048))), 6), n * 9 / 2},
 	} {
 		peak, err := decodeCost(t, c.b, Limits{MaxMemory: c.need})
