@@ -200,7 +200,8 @@ func TestJPEGFirstReadErrorIsReported(t *testing.T) {
 
 // A chunk header that cannot be read refuses, even with the picture already seen.
 func TestWebPUnreadableChunkIsRefused(t *testing.T) {
-	b := []byte("RIFF\x00\x00\x00\x00WEBPVP8L\x00\x00\x00\x00")
+	// The byte after the picture lets its header be read whole.
+	b := []byte("RIFF\x00\x00\x00\x00WEBPVP8L\x00\x00\x00\x00x")
 	boom := errors.New("boom")
 	for name, c := range map[string]struct {
 		r    io.ReaderAt
