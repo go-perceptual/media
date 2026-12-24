@@ -89,7 +89,7 @@ func TestWebPBehindManyChunks(t *testing.T) {
 	}
 	b = append(b, "VP8L\x00\x00\x00\x00"...)
 	const w, h = 4000, 4000
-	if n, err := webpMemory(bytes.NewReader(b), int64(len(b)), w, h); err != nil || n < 8<<24+7*w*h+vp8lTables(int64(len(b))) {
+	if n, err := webpMemory(bytes.NewReader(b), int64(len(b)), w, h); err != nil || n < 8<<24+1<<19+7*w*h+vp8lTables(int64(len(b))) {
 		t.Errorf("%d bytes counted, %v", n, err)
 	}
 }

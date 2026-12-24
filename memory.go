@@ -250,7 +250,7 @@ func webpMemory(r io.ReaderAt, size, w, h int64) (int64, error) {
 		alpha, packedAlpha = true, true
 		// The decoder stops at the first picture: one seen is the one it reads.
 		if !lossy && !lossless {
-			data = 8 << 24 // the most vp8 reads: eight partitions
+			data = 8<<24 + 1<<19 // the most vp8 reads: eight partitions and the first
 		}
 	} else if !lossy && !lossless {
 		return 0, fmt.Errorf("%w: a WebP without a picture the estimate can find", ErrUnsupportedImage)
