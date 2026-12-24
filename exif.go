@@ -94,7 +94,7 @@ func (d ifd) first(r io.ReaderAt, e []byte) uint32 {
 	}
 	raw := e[8:12]
 	if count*typeSize(kind) > 4 {
-		var b [4]byte // what cannot be read stays 0: the decoder refuses it
+		var b [4]byte // what cannot be read stays 0; refuse and tiffLayout judge it
 		_, _ = r.ReadAt(b[:typeSize(kind)], int64(d.order.Uint32(raw)))
 		raw = b[:]
 	}
@@ -178,11 +178,12 @@ func (d ifd) refuse(lim Limits) error {
 		return err
 	}
 	// The decoder ignores this tag and would return a scrambled picture. With
-	// one sample per pixel the two layouts are the same bytes.
+	// one sample per pixel the two layouts are the same bytes. With several,
+	// only an absent tag or a readable 1 is known to be what the decoder does.
 	_, bits := d.entries[tagBitsPerSample]
 	several := d.tags[tagSamplesPerPixel] > 1 || bits && d.order.Uint32(d.entries[tagBitsPerSample][4:]) > 1
-	if d.tags[tagPlanarConfig] == 2 && several {
-		return fmt.Errorf("%w: planar TIFF", ErrUnsupportedImage)
+	if planar, ok := d.tags[tagPlanarConfig]; ok && planar != 1 && several {
+		return fmt.Errorf("%w: planar TIFF, or an unreadable PlanarConfiguration", ErrUnsupportedImage)
 	}
 	// The decoder sizes a buffer by the tile, which may exceed the picture.
 	if w, h := uint64(d.tags[tagTileWidth]), uint64(d.tags[tagTileLength]); h != 0 && w > uint64(lim.MaxPixels)/h {

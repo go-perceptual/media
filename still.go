@@ -12,6 +12,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"slices"
 
@@ -27,6 +28,8 @@ var (
 	// ErrUnsupportedImage: the file is a picture, in a variant that is refused
 	// rather than decoded wrongly: AVIF, camera RAW, animated WebP, BigTIFF,
 	// a TIFF compression or colour model the decoder lacks.
+	// Camera RAW is recognised by markers: a vendor layout showing none of them
+	// is read as a plain TIFF, and may yield its thumbnail without an error.
 	ErrUnsupportedImage = errors.New("media: unsupported image")
 	// ErrImageTooLarge: the file or its picture exceeds the Limits.
 	ErrImageTooLarge = errors.New("media: image exceeds the limits")
@@ -59,6 +62,10 @@ const maxHeader = 16 << 20
 
 // maxPixelsCap keeps every size computation far from overflow.
 const maxPixelsCap = 1 << 40
+
+// maxAlloc is the most an int holds, whatever MaxMemory allows: a longer buffer
+// cannot be made. A variable so that a 64-bit test can lower it.
+var maxAlloc int64 = math.MaxInt
 
 func (l Limits) withDefaults() Limits {
 	d := DefaultLimits()
@@ -117,6 +124,9 @@ func ImageConfig(path string, lim Limits) (ImageInfo, error) {
 // Only the primary picture is returned: the first frame of a GIF, the first
 // directory of a TIFF, the primary item of a HEIF file (not the video of a Live
 // Photo nor the other frames of a burst).
+//
+// Camera RAW is refused when recognised by its markers. A vendor RAW showing
+// none of them is read as a plain TIFF, so it may yield its thumbnail.
 func DecodeImage(path string, lim Limits) (image.Image, ImageInfo, error) {
 	lim = lim.withDefaults()
 	f, size, err := openImage(path, lim)
@@ -304,6 +314,11 @@ func inspect(r io.ReaderAt, size int64, lim Limits) (ImageInfo, error) {
 		}
 		if need > lim.MaxMemory {
 			return ImageInfo{}, fmt.Errorf("%w: %dx%d pixels need %d bytes, over MaxMemory (%d)", ErrImageTooLarge, w, h, need, lim.MaxMemory)
+		}
+		// The turned copy is made outside the decoders' recover, where a make
+		// longer than an int would end the program.
+		if need > maxAlloc {
+			return ImageInfo{}, fmt.Errorf("%w: %dx%d pixels need %d bytes, more than an int holds", ErrImageTooLarge, w, h, need)
 		}
 	}
 	info := ImageInfo{Format: format, Width: cfg.Width, Height: cfg.Height, Orientation: orientation}
