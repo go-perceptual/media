@@ -319,7 +319,7 @@ func TestMemoryEstimates(t *testing.T) {
 		return append(b, 0xff, 0xda, 0, 2)
 	}
 	alpha := func(filter byte) []byte {
-		return append(webpHeader(0x10, 64, 64), 'A', 'L', 'P', 'H', 2, 0, 0, 0, filter, 0)
+		return append(webpHeader(0x10, 64, 64), 'A', 'L', 'P', 'H', 2, 0, 0, 0, filter, 0, 'V', 'P', '8', ' ', 0, 0, 0, 0)
 	}
 	for _, c := range []struct {
 		name string

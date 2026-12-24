@@ -35,12 +35,12 @@ func tilesTIFF(side int, tiles [4][]byte) []byte {
 	return b
 }
 
-// The decoder reads tiles column by column: one that cannot be inflated does
-// not excuse those after it in the file's order.
+// A tile that cannot be inflated refuses the file: what follows it is not left
+// to the decoder.
 func TestBombBehindABrokenTile(t *testing.T) {
 	good := zlibZeros(t, 32*32)
 	b := tilesTIFF(32, [4][]byte{good, []byte("no"), zlibZeros(t, 1<<20), good})
-	if _, _, err := DecodeImage(tmpFile(t, b), Limits{}); !errors.Is(err, ErrImageTooLarge) {
+	if _, _, err := DecodeImage(tmpFile(t, b), Limits{}); !errors.Is(err, ErrUnsupportedImage) {
 		t.Errorf("got %v", err)
 	}
 }
@@ -89,8 +89,8 @@ func TestWebPBehindManyChunks(t *testing.T) {
 	}
 	b = append(b, "VP8L\x00\x00\x00\x00"...)
 	const w, h = 4000, 4000
-	if n := webpMemory(bytes.NewReader(b), int64(len(b)), w, h); n < 7*w*h+vp8lTables(int64(len(b))) {
-		t.Errorf("%d bytes counted", n)
+	if n, err := webpMemory(bytes.NewReader(b), int64(len(b)), w, h); err != nil || n < 7*w*h+vp8lTables(int64(len(b))) {
+		t.Errorf("%d bytes counted, %v", n, err)
 	}
 }
 
@@ -106,11 +106,12 @@ func TestJPEGSegmentsAfterTheScan(t *testing.T) {
 	}{
 		"nothing":             {"", 3 * n},
 		"Adobe":               {"\xff\xee\x00\x0eAdobe\x00\x64\x00\x00\x00\x00\x00", 7 * n},
+		"Adobe YCbCr":         {"\xff\xee\x00\x0eAdobe\x00\x64\x00\x00\x00\x00\x01", 3 * n},
 		"a second frame head": {"\xff\xc0\x00\x0b\x08\x00\x40\x00\x40\x01\x01\x11\x00", 3 * n},
 	} {
 		b := append(bytes.Clone(first), c.after...)
-		if got := jpegMemory(bytes.NewReader(b), int64(len(b)), cfg); got != c.want {
-			t.Errorf("%s: %d bytes, want %d", name, got, c.want)
+		if got, err := jpegMemory(bytes.NewReader(b), int64(len(b)), cfg); err != nil || got != c.want {
+			t.Errorf("%s: %d bytes, %v, want %d", name, got, err, c.want)
 		}
 	}
 }
@@ -119,7 +120,7 @@ func TestJPEGSegmentsAfterTheScan(t *testing.T) {
 func TestLargeLosslessWebPIsAccepted(t *testing.T) {
 	b := []byte("RIFF\x00\x00\x00\x00WEBPVP8L\x00\x00\x00\x00")
 	b = append(b, make([]byte, 1<<20)...)
-	if n := webpMemory(bytes.NewReader(b), int64(len(b)), 6000, 4000); n > DefaultLimits().MaxMemory {
-		t.Errorf("%d bytes counted", n)
+	if n, err := webpMemory(bytes.NewReader(b), int64(len(b)), 6000, 4000); err != nil || n > DefaultLimits().MaxMemory {
+		t.Errorf("%d bytes counted, %v", n, err)
 	}
 }

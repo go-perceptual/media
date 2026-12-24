@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -77,11 +78,17 @@ func TestWalkJPEGStops(t *testing.T) {
 func TestPackBitsStops(t *testing.T) {
 	// A literal of 6 bytes cut after 2 by an error: what follows is not counted.
 	r := bufio.NewReader(&chunks{[]byte("\x05ab"), []byte("\xfex")})
-	if n := packBitsLen(r, 100); n != 2 {
-		t.Errorf("cut literal: %d", n)
+	if n, err := packBitsLen(r, 100); n != 2 || err == nil {
+		t.Errorf("cut literal: %d, %v", n, err)
 	}
-	if n := packBitsLen(bufio.NewReader(bytes.NewReader([]byte{0xfe})), 100); n != 0 {
-		t.Errorf("run without its byte: %d", n)
+	if n, err := packBitsLen(bufio.NewReader(bytes.NewReader([]byte{0xfe})), 100); n != 0 || err == nil {
+		t.Errorf("run without its byte: %d, %v", n, err)
+	}
+	if n, err := packBitsLen(bufio.NewReader(&chunks{[]byte("\x00a")}), 100); n != 1 || err != nil {
+		t.Errorf("whole literal: %d, %v", n, err)
+	}
+	if _, err := packBitsLen(bufio.NewReader(iotest.ErrReader(io.ErrClosedPipe)), 100); err != io.ErrClosedPipe {
+		t.Errorf("failed read: %v", err)
 	}
 }
 
@@ -146,13 +153,27 @@ func TestDirectoryBounds(t *testing.T) {
 
 func TestMemoryReadersRefuseQuietly(t *testing.T) {
 	cfg := image.Config{Width: 100, Height: 100, ColorModel: color.GrayModel}
-	junk := bytes.NewReader([]byte{0xff, 0xd8})
-	if n := jpegMemory(junk, 2, cfg); n != 8*100*100 {
-		t.Errorf("a JPEG without a frame header: %d", n)
+	// What an estimate cannot read it refuses: no smaller figure comes out.
+	junk := []byte{0xff, 0xd8}
+	for _, format := range []string{FormatJPEG, FormatPNG, FormatWebP, FormatTIFF} {
+		calm(t, func() {
+			b := junk
+			if format == FormatWebP { // a chunk, and no picture in the file
+				b = []byte("RIFF\x00\x00\x00\x00WEBPJUNK\x00\x00\x00\x00")
+			}
+			need, _, err := decodeMemory(format, bytes.NewReader(b), int64(len(b)), cfg)
+			if need != 0 || !errors.Is(err, ErrUnsupportedImage) {
+				t.Errorf("%s: %d, %v", format, need, err)
+			}
+		})
+	}
+	// A file shorter than the size it had when it was opened.
+	if _, err := webpMemory(bytes.NewReader([]byte("RIFF")), 100, 100, 100); !errors.Is(err, ErrUnsupportedImage) {
+		t.Errorf("a WebP chunk past the end: %v", err)
 	}
 	check := func(name string, b []byte) {
 		calm(t, func() {
-			if err := checkTIFF(bytes.NewReader(b), int64(len(b)), cfg); err != nil {
+			if err := checkTIFF(bytes.NewReader(b), int64(len(b)), cfg); !errors.Is(err, ErrUnsupportedImage) {
 				t.Errorf("%s: %v", name, err)
 			}
 		})
@@ -160,6 +181,16 @@ func TestMemoryReadersRefuseQuietly(t *testing.T) {
 	check("no directory", []byte("junk"))
 	check("no strip offsets", tiffBytes(nil, entry{259, 3, 1}))
 	check("not zlib", oneStripTIFF(100, 100, 8, []byte("no")))
+	check("zlib cut short", oneStripTIFF(100, 100, 8, zlibZeros(t, 100*100)[:8]))
+	check("LZW cut short", oneStripTIFF(100, 100, 5, []byte{0x80}))
+	check("PackBits cut short", oneStripTIFF(100, 100, 32773, []byte{5, 1}))
+	check("unknown compression", oneStripTIFF(100, 100, 2, []byte{0}))
+	// A layout tag that is there, but says nothing, is not one left out.
+	for name, at := range map[string]int{"BitsPerSample": 2, "Compression": 3, "RowsPerStrip": 6} {
+		b := oneStripTIFF(100, 100, 1, make([]byte, 100*100))
+		binary.LittleEndian.PutUint32(b[8+2+12*at+4:], 0)
+		check(name+" without a value", b)
+	}
 	for name, b := range map[string][]byte{
 		"no directory":     []byte("junk"),
 		"tile of length 0": tiffBytes(nil, entry{322, 4, 4}, entry{323, 4, 0}),

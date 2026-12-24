@@ -295,7 +295,10 @@ func inspect(r io.ReaderAt, size int64, lim Limits) (ImageInfo, error) {
 	}
 	// HEIF has its own, finer, estimate.
 	if format != FormatHEIF {
-		need, bpp := decodeMemory(format, r, size, cfg)
+		need, bpp, err := decodeMemory(format, r, size, cfg)
+		if err != nil {
+			return ImageInfo{}, err
+		}
 		if orientation != 1 { // the turned copy, made while the source lives
 			need += w * h * bpp
 		}

@@ -58,18 +58,19 @@ func typeSize(kind uint16) int64 {
 	return 0
 }
 
-// values reads at most most values of an entry from a file of size bytes. An
-// entry that does not fit in the file has none.
+// values reads at most most values of an entry from a file of size bytes, as
+// x/image/tiff does: however many more the entry says it holds. It has none when
+// those it is to read do not fit in the file.
 func (d ifd) values(r io.ReaderAt, size int64, tag uint16, most int64) []uint32 {
 	e, ok := d.entries[tag]
 	if !ok {
 		return nil
 	}
 	each, count := typeSize(d.order.Uint16(e[2:])), int64(d.order.Uint32(e[4:]))
-	if each == 0 || count*each > max(size, 4) {
+	n := min(count, most)
+	if each == 0 || n*each > max(size, 4) {
 		return nil
 	}
-	n := min(count, most)
 	raw := e[8:12]
 	if count*each > 4 {
 		raw = make([]byte, n*each)
