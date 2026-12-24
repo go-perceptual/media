@@ -1,6 +1,6 @@
-// Package media decodes a media file into what a perceptual hash needs: mono
-// PCM at a chosen sample rate, or video frames resampled to a chosen rate by
-// time.
+// Package media decodes a media file into what a perceptual hash needs: an
+// upright still image, mono PCM at a chosen sample rate, or video frames
+// resampled to a chosen rate by time.
 //
 // It is the plumbing, not the policy. Thresholds, verdicts and what counts as
 // a duplicate belong to the caller — this package only turns a path into
@@ -19,11 +19,6 @@
 package media
 
 import (
-	"bytes"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"os"
 
 	"github.com/go-avkit/avkit/container"
@@ -44,7 +39,8 @@ const (
 // HeaderBytes is how much of a file Classify reads before deciding.
 //
 // Enough for every signature container.Sniff looks at, and for the
-// configuration header of a JPEG, PNG or GIF. MPEG-TS is the greediest: its
+// configuration header of a JPEG, PNG or GIF (a still whose metadata pushes its
+// frame header further is read further, up to 16 MiB). MPEG-TS is the greediest: its
 // sync byte recurs every 188 bytes and a sniffer wants several packets before
 // believing it, so this is generous rather than minimal.
 const HeaderBytes = 64 << 10
@@ -83,8 +79,11 @@ func Classify(path string) (Kind, error) {
 	}
 	head = head[:n]
 
-	// Images first: cheap, definitive, decided entirely by the header.
-	if _, _, err := image.DecodeConfig(bytes.NewReader(head)); err == nil {
+	// Images first: cheap, and definitive. HEIF shares its ftyp box with MP4,
+	// so it must be told apart before the containers are asked.
+	if still, err := isStill(path, head); err != nil {
+		return KindOther, err
+	} else if still {
 		return KindImage, nil
 	}
 
