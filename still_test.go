@@ -292,6 +292,47 @@ func TestUnsupportedVariantsAreRefused(t *testing.T) {
 	}
 }
 
+// x/image/tiff ignores PlanarConfiguration, so with several samples anything
+// but a plain 1 must be refused, a value that cannot be read included.
+func TestUnreadablePlanarConfigIsRefused(t *testing.T) {
+	const entries = 10
+	const start = 8 + 2 + 12*entries + 4
+	bits := []byte{8, 0, 8, 0, 8, 0}
+	// 4x4 red, one plane after the other.
+	planes := append(bytes.Repeat([]byte{255}, 16), make([]byte, 32)...)
+	build := func(planar entry, count uint32) []byte {
+		b := tiffBytes(append(slices.Clone(bits), planes...),
+			entry{256, 3, 4}, entry{257, 3, 4}, entry{258, 3, start}, entry{259, 3, 1}, entry{262, 3, 2},
+			entry{273, 4, start + 6}, entry{277, 3, 3}, entry{278, 3, 4}, entry{279, 4, 48}, planar)
+		// The counts of BitsPerSample and PlanarConfiguration, third and last.
+		binary.LittleEndian.PutUint32(b[10+12*2+4:], 3)
+		binary.LittleEndian.PutUint32(b[10+12*9+4:], count)
+		return b
+	}
+	if _, _, err := DecodeImage(tmpFile(t, build(entry{284, 3, 1}, 1)), Limits{}); err != nil {
+		t.Fatalf("chunky: %v", err)
+	}
+	for name, b := range map[string][]byte{
+		"of type SLONG":     build(entry{284, 9, 2}, 1),
+		"SHORT three times": build(entry{284, 3, 2}, 3),
+	} {
+		if _, _, err := DecodeImage(tmpFile(t, b), Limits{}); !errors.Is(err, ErrUnsupportedImage) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// On a 32-bit build a caller's MaxMemory may exceed what an int holds.
+func TestMoreThanAnIntHoldsIsRefused(t *testing.T) {
+	old := maxAlloc
+	defer func() { maxAlloc = old }()
+	p := tmpFile(t, grayTIFF(64, 64, make([]byte, 64*64)))
+	maxAlloc = 1000
+	if _, _, err := DecodeImage(p, Limits{}); !errors.Is(err, ErrImageTooLarge) {
+		t.Fatalf("over maxAlloc: %v", err)
+	}
+}
+
 func TestBrokenFiles(t *testing.T) {
 	// A header that is right and a body that is missing: still an image, and
 	// decoding says what is wrong.

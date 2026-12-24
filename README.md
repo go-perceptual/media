@@ -120,7 +120,12 @@ A header the estimate cannot read as the decoder does is refused with
 `ErrUnsupportedImage` rather than counted as smaller: an unreadable or
 inconsistent TIFF layout, a strip or tile whose decompression fails before a whole block, a TIFF
 compression the decoder does not know, a JPEG frame header or a failed read of
-a JPEG, a PNG whose first chunk is not IHDR, or a WebP chunk.
+a JPEG, a PNG whose first chunk is not IHDR, or a WebP chunk. So is a TIFF with
+several samples per pixel whose PlanarConfiguration is present and does not read
+as 1: the decoder ignores the tag.
+
+On a 32-bit build, a picture needing more bytes than an `int` holds is
+`ErrImageTooLarge` whatever `MaxMemory` says.
 
 ## Linear PCM
 
