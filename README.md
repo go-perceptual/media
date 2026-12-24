@@ -82,7 +82,7 @@ limits, and refuses what would be hashed wrongly.
 | PNG | `image/png` | none (`eXIf` is ignored) | APNG frames after the first |
 | GIF | `image/gif` | none | frames after the first |
 | WebP, lossy and lossless | `golang.org/x/image/webp` | EXIF | animation (refused) |
-| TIFF | `golang.org/x/image/tiff` | tag 274 | pages after the first, BigTIFF, JPEG-in-TIFF, CMYK, YCbCr, floating point, planar |
+| TIFF | `golang.org/x/image/tiff` | tag 274 | pages after the first, BigTIFF, JPEG-in-TIFF, CMYK, YCbCr, floating point, planar with several samples |
 | HEIF / HEIC | [go-images/heif](https://github.com/go-images/heif) | `irot`, `imir` (the EXIF item is not applied a second time) | alpha, image sequences, AV1 |
 
 **Only the primary picture is compared.** A Live Photo is its still; the video
@@ -93,18 +93,28 @@ and a sequence stored only as a `moov` track is not decoded.
 ones (DNG, CR2, NEF, ARW and the like), recognised by their tags rather than
 their name. The first directory of such a file is often a thumbnail, and hashing
 it would compare thumbnails while claiming to compare photographs. The
-recognition is by structure (CR2 marker, DNG version, reduced-resolution or CFA
-first directory, sub-directories beside a camera make); a RAW layout showing
-none of these would be read as a plain TIFF.
+recognition is by structure: CR2 marker, DNGVersion, a first directory that is
+reduced-resolution, CFA or LinearRaw, or SubIFDs with TIFF/EPStandardID
+([ExifTool tag names](https://exiftool.org/TagNames/EXIF.html),
+[TIFF/EP](https://www.loc.gov/preservation/digital/formats/fdd/fdd000073.shtml)).
+A RAW layout showing none of these would be read as a plain TIFF.
 
 `Classify` answers `KindImage` for the formats above, and an error
 (`ErrUnsupportedImage`) for AVIF, RAW and BigTIFF. Animated WebP and the
 unsupported TIFF variants classify as images and fail at `DecodeImage`.
 
 `Limits` bounds an untrusted file before any pixel is allocated: 256 MiB of
-file, 2^26 pixels and 320 MiB of decoded picture by default, each adjustable.
-Errors are `ErrNotImage`, `ErrUnsupportedImage` and `ErrImageTooLarge`. The
-memory figure is an estimate of pixel data, not a bound on the heap.
+file, 2^26 pixels and 320 MiB of decoding memory by default, each adjustable.
+Errors are `ErrNotImage`, `ErrUnsupportedImage` and `ErrImageTooLarge`.
+
+The memory figure is estimated from the headers: what the decoder allocates for
+the format (progressive JPEG coefficients, the type `image/png` returns, the
+buffer of a TIFF strip) and the copy made to turn a picture. It is not the heap
+of the process. Large legitimate pictures can exceed the default: a 48 MP
+progressive JPEG, or a 24 MP RGB TIFF stored as one strip, needs a higher
+`MaxMemory`. Before decoding, every TIFF strip or tile is inflated and refused
+if it holds more than its header says, and a JPEG of more than 100 scans is
+refused, since each one costs a pass over the whole picture.
 
 ## Linear PCM
 

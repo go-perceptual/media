@@ -149,7 +149,9 @@ func TestCameraRAWIsRefused(t *testing.T) {
 		"DNG":     grayTIFF(2, 2, pix, entry{50706, 4, 1}),
 		"preview": grayTIFF(2, 2, pix, entry{254, 4, 1}),
 		"CFA":     tiffBytes(nil, entry{262, 3, 32803}),
-		"SubIFDs": grayTIFF(2, 2, pix, entry{271, 3, 1}, entry{330, 4, 8}),
+		"TIFF/EP": grayTIFF(2, 2, pix, entry{330, 4, 8}, entry{37398, 1, 1}),
+		"reduced": grayTIFF(2, 2, pix, entry{255, 3, 2}),
+		"linear":  tiffBytes(nil, entry{262, 3, 34892}),
 		"CR2":     cr2,
 	} {
 		p := tmpFile(t, b)
@@ -207,6 +209,28 @@ func TestFtypBrands(t *testing.T) {
 	}
 }
 
+// What is ordinary data, however unusual its tags.
+func TestOrdinaryTIFFsAreAccepted(t *testing.T) {
+	pix := []byte{1, 2, 3, 4}
+	for name, b := range map[string][]byte{
+		"one plane, declared planar": grayTIFF(2, 2, pix, entry{277, 3, 1}, entry{284, 3, 2}),
+		"Make and SubIFDs":           grayTIFF(2, 2, pix, entry{271, 3, 1}, entry{330, 4, 8}),
+	} {
+		if _, _, err := DecodeImage(tmpFile(t, b), Limits{}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A compatible brand does not hide what the major brand says.
+func TestHEIFMajorBrandWins(t *testing.T) {
+	for _, major := range []string{"heic", "heix", "heim", "heis", "mif1"} {
+		if format, err := sniffStill(ftyp(major, "isom")); format != FormatHEIF || err != nil {
+			t.Errorf("%s: %q, %v", major, format, err)
+		}
+	}
+}
+
 func pngHeader(w, h uint32) []byte {
 	ihdr := binary.BigEndian.AppendUint32([]byte("IHDR"), w)
 	ihdr = binary.BigEndian.AppendUint32(ihdr, h)
@@ -253,11 +277,12 @@ func TestOversizedHeadersAreRefused(t *testing.T) {
 
 func TestUnsupportedVariantsAreRefused(t *testing.T) {
 	for name, b := range map[string][]byte{
-		"animated webp": webpHeader(0x02, 8, 8),
-		"bigtiff":       []byte("II+\x00\x08\x00\x00\x00"),
-		"planar tiff":   grayTIFF(2, 2, []byte{1, 2, 3, 4}, entry{284, 3, 2}),
-		"jpeg tiff":     tiffBytes(nil, entry{256, 3, 2}, entry{257, 3, 2}, entry{258, 3, 8}, entry{262, 3, 6}),
-		"avif":          ftyp("avif"),
+		"animated webp":  webpHeader(0x02, 8, 8),
+		"bigtiff":        []byte("II+\x00\x08\x00\x00\x00"),
+		"planar tiff":    grayTIFF(2, 2, []byte{1, 2, 3, 4}, entry{277, 3, 3}, entry{284, 3, 2}),
+		"planar as BYTE": grayTIFF(2, 2, []byte{1, 2, 3, 4}, entry{277, 3, 3}, entry{284, 1, 2}),
+		"jpeg tiff":      tiffBytes(nil, entry{256, 3, 2}, entry{257, 3, 2}, entry{258, 3, 8}, entry{262, 3, 6}),
+		"avif":           ftyp("avif"),
 	} {
 		if _, _, err := DecodeImage(tmpFile(t, b), Limits{}); !errors.Is(err, ErrUnsupportedImage) {
 			t.Errorf("%s: %v", name, err)
@@ -451,16 +476,16 @@ func TestHeaderBounds(t *testing.T) {
 	if _, err := ImageConfig(empty, Limits{}); !errors.Is(err, ErrUnsupportedImage) {
 		t.Errorf("no width: %v", err)
 	}
-	// A paletted picture takes one byte a pixel.
+	// A GIF takes six bytes a pixel: the decoder's and the screen it is laid on.
 	var b bytes.Buffer
 	if err := gif.Encode(&b, image.NewPaletted(image.Rect(0, 0, 10, 10), color.Palette{color.Black, color.White}), nil); err != nil {
 		t.Fatal(err)
 	}
 	p := tmpFile(t, b.Bytes())
-	if _, err := ImageConfig(p, Limits{MaxMemory: 100}); err != nil {
+	if _, err := ImageConfig(p, Limits{MaxMemory: 600}); err != nil {
 		t.Errorf("paletted: %v", err)
 	}
-	if _, err := ImageConfig(p, Limits{MaxMemory: 99}); !errors.Is(err, ErrImageTooLarge) {
+	if _, err := ImageConfig(p, Limits{MaxMemory: 599}); !errors.Is(err, ErrImageTooLarge) {
 		t.Errorf("paletted, one byte short: %v", err)
 	}
 	// grid.heic is 1030x1030 (1060900 pixels) coded as 2359296: within
@@ -487,6 +512,9 @@ func FuzzDecodeImage(f *testing.F) {
 	f.Add(grayTIFF(3, 2, []byte{1, 2, 3, 4, 5, 6}, entry{274, 3, 6}))
 	f.Add(webpHeader(0x08, 8, 8))
 	f.Add(ftyp("heic", "mif1"))
+	f.Add(progressiveJPEG(64, 64, 2))
+	f.Add(gridTIFF(32, 32, 16, zlibZeros(f, 256), false))
+	f.Add(rgbTIFF(3, 2))
 	lim := Limits{MaxBytes: 1 << 20, MaxPixels: 1 << 18, MaxMemory: 4 << 20}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		p := tmpFile(t, b)

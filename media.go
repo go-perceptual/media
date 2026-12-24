@@ -39,8 +39,8 @@ const (
 // HeaderBytes is how much of a file Classify reads before deciding.
 //
 // Enough for every signature container.Sniff looks at, and for the
-// configuration header of a JPEG, PNG or GIF (a JPEG whose metadata pushes its
-// frame header further is not recognised). MPEG-TS is the greediest: its
+// configuration header of a JPEG, PNG or GIF (a still whose metadata pushes its
+// frame header further is read further, up to 16 MiB). MPEG-TS is the greediest: its
 // sync byte recurs every 188 bytes and a sniffer wants several packets before
 // believing it, so this is generous rather than minimal.
 const HeaderBytes = 64 << 10

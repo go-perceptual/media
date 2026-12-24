@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/go-images/heif"
 	"golang.org/x/image/tiff"
@@ -38,16 +40,22 @@ type Limits struct {
 	// MaxPixels is the most pixels of one picture, read from its header before
 	// any pixel buffer is allocated.
 	MaxPixels int64
-	// MaxMemory is the estimated memory of the decoded picture. It is an
-	// estimate of live pixel data and not a heap bound.
+	// MaxMemory is the most memory decoding and turning a picture may hold,
+	// estimated from the headers as each decoder allocates (planes, progressive
+	// coefficients, the type it returns, block buffers, the turned copy) and
+	// refused before decoding. It is not the heap of the process: garbage not yet
+	// collected and the other work of the program come on top.
 	MaxMemory int64
 }
 
 // DefaultLimits returns 256 MiB of file, 2^26 (67 million) pixels and 320 MiB
-// of decoded picture.
+// of memory.
 func DefaultLimits() Limits {
 	return Limits{MaxBytes: 256 << 20, MaxPixels: 1 << 26, MaxMemory: 320 << 20}
 }
+
+// maxHeader is how far Classify looks for a frame header.
+const maxHeader = 16 << 20
 
 // maxPixelsCap keeps every size computation far from overflow.
 const maxPixelsCap = 1 << 40
@@ -120,9 +128,23 @@ func DecodeImage(path string, lim Limits) (image.Image, ImageInfo, error) {
 	if err != nil {
 		return nil, ImageInfo{}, fmt.Errorf("%s: %w", path, err)
 	}
+	// The dimensions before the turn, which the data must agree with.
+	cfg := image.Config{Width: info.Width, Height: info.Height}
+	if info.Orientation >= 5 {
+		cfg.Width, cfg.Height = cfg.Height, cfg.Width
+	}
+	if err := check(info.Format, f, size, cfg); err != nil {
+		return nil, ImageInfo{}, fmt.Errorf("%s: %w", path, err)
+	}
 	img, err := decodeStill(io.NewSectionReader(f, 0, size), info.Format, lim)
 	if err != nil {
 		return nil, ImageInfo{}, fmt.Errorf("%s: %w", path, err)
+	}
+	// A GIF's first frame may cover only part of the screen the file declares.
+	if screen := image.Rect(0, 0, cfg.Width, cfg.Height); info.Format == FormatGIF && img.Bounds() != screen {
+		whole := image.NewNRGBA(screen)
+		draw.Draw(whole, img.Bounds(), img, img.Bounds().Min, draw.Src)
+		img = whole
 	}
 	return orient(img, info.Orientation), info, nil
 }
@@ -199,7 +221,7 @@ func sniffFtyp(head []byte) (string, error) {
 	switch {
 	case major == "hevc", major == "hevx", major == "hevm", major == "hevs", major == "msf1":
 		return FormatHEIF, nil
-	case still && (!film || major == "heic" || major == "mif1"):
+	case still && (!film || slices.Contains([]string{"heic", "heix", "heim", "heis", "mif1"}, major)):
 		return FormatHEIF, nil
 	}
 	return "", nil
@@ -273,9 +295,9 @@ func inspect(r io.ReaderAt, size int64, lim Limits) (ImageInfo, error) {
 	}
 	// HEIF has its own, finer, estimate.
 	if format != FormatHEIF {
-		need := w * h * bytesPerPixel(cfg.ColorModel)
-		if orientation != 1 {
-			need *= 2
+		need, bpp := decodeMemory(format, r, size, cfg)
+		if orientation != 1 { // the turned copy, made while the source lives
+			need += w * h * bpp
 		}
 		if need > lim.MaxMemory {
 			return ImageInfo{}, fmt.Errorf("%w: %dx%d pixels need %d bytes, over MaxMemory (%d)", ErrImageTooLarge, w, h, need, lim.MaxMemory)
@@ -370,6 +392,16 @@ func isStill(path string, head []byte) (bool, error) {
 		// The magic alone is not enough for these: their configuration must
 		// read, as it always had to.
 		_, _, err := image.DecodeConfig(bytes.NewReader(head))
+		if err == nil || len(head) < HeaderBytes {
+			return err == nil, nil
+		}
+		// A large colour profile pushes a JPEG's frame header past the head.
+		f, err := os.Open(path)
+		if err != nil {
+			return false, err
+		}
+		defer f.Close()
+		_, _, err = image.DecodeConfig(io.LimitReader(f, maxHeader))
 		return err == nil, nil
 	case FormatTIFF:
 		// A camera RAW is a TIFF whose first picture is often a thumbnail.
