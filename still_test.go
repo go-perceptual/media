@@ -16,10 +16,12 @@ import (
 	"testing"
 
 	"github.com/go-perceptual/pdq"
+	"golang.org/x/image/webp"
 )
 
 func still(name string) string { return filepath.Join("testdata", "still", name) }
 
+// readStill returns the bytes of a still fixture.
 func readStill(t testing.TB, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(still(name))
@@ -319,6 +321,22 @@ func TestBrokenFiles(t *testing.T) {
 }
 
 func exifBlock(o uint32) []byte { return tiffBytes(nil, entry{274, 3, o}) }
+
+// The animation flag alone refuses: the picture behind this header is one the
+// decoder reads.
+func TestAnimatedWebPWithAReadablePictureIsRefused(t *testing.T) {
+	b := readStill(t, "lossless.webp")
+	cfg, err := webp.DecodeConfig(bytes.NewReader(b))
+	if err != nil || string(b[12:16]) != "VP8L" {
+		t.Fatalf("fixture: %q, %v", b[12:16], err)
+	}
+	head := webpHeader(0x02, cfg.Width, cfg.Height)
+	head = append(head, b[12:]...)
+	binary.LittleEndian.PutUint32(head[4:], uint32(len(head)-8))
+	if _, _, err := DecodeImage(tmpFile(t, head), Limits{}); !errors.Is(err, ErrUnsupportedImage) {
+		t.Errorf("animated WebP: %v", err)
+	}
+}
 
 func webpChunk(id string, body []byte) []byte {
 	b := binary.LittleEndian.AppendUint32([]byte(id), uint32(len(body)))

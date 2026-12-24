@@ -112,11 +112,16 @@ func TestDirectoryBounds(t *testing.T) {
 	if v := d.values(r, size, 700, 16); len(v) != 6 {
 		t.Errorf("six values: %v", v)
 	}
-	calm(t, func() {
+	func() {
+		defer func() {
+			if recover() != nil {
+				t.Error("values of an absent tag did not return")
+			}
+		}()
 		if v := d.values(r, size, 999, 16); v != nil {
 			t.Errorf("absent tag: %v", v)
 		}
-	})
+	}()
 	if v := d.values(r, size, 701, 16); v != nil {
 		t.Errorf("ASCII entry: %v", v)
 	}
