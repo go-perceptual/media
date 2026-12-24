@@ -343,7 +343,7 @@ func TestMemoryEstimates(t *testing.T) {
 		{"interlaced RGBA PNG", png(8, 6, 1), 6*n + rows},
 		{"paletted PNG", png(8, 3, 0, "PLTE"), n + rows},
 		{"GIF", goGIF(t, image.Rect(0, 0, 64, 64), image.Rect(0, 0, 64, 64)), 6 * n},
-		{"lossy WebP", read("scene.webp"), 384 * 256 * 3 / 2},
+		{"lossy WebP", read("scene.webp"), 384*256*3/2 + int64(binary.LittleEndian.Uint32(read("scene.webp")[16:]))},
 		{"lossless WebP", read("lossless.webp"), 7*384*256 + vp8lTables(webpSize("lossless.webp"))},
 		{"gray TIFF", oneStripTIFF(64, 64, 1, make([]byte, n)), n + strip},
 		{"turned gray TIFF", grayTIFF(64, 64, make([]byte, n), entry{274, 3, 3}), n + strip + n},

@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"io"
@@ -67,40 +68,52 @@ func decodeMemory(format string, r io.ReaderAt, size int64, cfg image.Config) (n
 
 // walkJPEG calls fn for every marker segment of a JPEG, with its data, until fn
 // returns false. It finds markers as image/jpeg does: anything between them is
-// skipped, and a stuffed or restart marker has no data.
-func walkJPEG(r io.ReaderAt, size int64, fn func(marker byte, data []byte) bool) {
+// skipped, and a stuffed or restart marker has no data. The error says the walk
+// stopped before the end of the file, which a file cut short does not.
+func walkJPEG(r io.ReaderAt, size int64, fn func(marker byte, data []byte) bool) error {
 	b := bufio.NewReaderSize(io.NewSectionReader(r, 2, max(size-2, 0)), 1<<16)
 	for {
 		c, err := b.ReadByte()
 		if err != nil {
-			return
+			return beforeTheEnd(err)
 		}
 		if c != 0xff {
 			continue
 		}
 		for c == 0xff {
 			if c, err = b.ReadByte(); err != nil {
-				return
+				return beforeTheEnd(err)
 			}
 		}
 		if c == 0xd9 {
-			return
+			return nil
 		}
 		if c == 0 || c >= 0xd0 && c <= 0xd8 {
 			continue
 		}
 		var n [2]byte
 		if _, err := io.ReadFull(b, n[:]); err != nil {
-			return
+			return beforeTheEnd(err)
 		}
 		// Peek refuses the negative length of a segment shorter than its own.
 		length := int(binary.BigEndian.Uint16(n[:])) - 2
 		data, err := b.Peek(length)
-		if err != nil || !fn(c, data) {
-			return
+		if err != nil {
+			return beforeTheEnd(err)
+		}
+		if !fn(c, data) {
+			return nil
 		}
 		_, _ = b.Discard(length)
 	}
+}
+
+// beforeTheEnd keeps the errors which are not the end of the data.
+func beforeTheEnd(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil
+	}
+	return fmt.Errorf("%w: a JPEG the estimate cannot read: %w", ErrUnsupportedImage, err)
 }
 
 // jpegMemory counts the sample planes, the coefficients a progressive picture
@@ -109,7 +122,7 @@ func jpegMemory(r io.ReaderAt, size int64, cfg image.Config) (int64, error) {
 	w, h := int64(cfg.Width), int64(cfg.Height)
 	var sof []byte
 	progressive, adobe := false, false
-	walkJPEG(r, size, func(marker byte, data []byte) bool {
+	err := walkJPEG(r, size, func(marker byte, data []byte) bool {
 		switch marker {
 		case 0xc0, 0xc1, 0xc2:
 			if sof == nil { // the decoder refuses a second one, too late
@@ -120,6 +133,9 @@ func jpegMemory(r io.ReaderAt, size int64, cfg image.Config) (int64, error) {
 		}
 		return true // an Adobe segment counts wherever it is
 	})
+	if err != nil {
+		return 0, err
+	}
 	n := 0
 	if len(sof) >= 6 {
 		n = int(sof[5])
@@ -142,7 +158,9 @@ func jpegMemory(r io.ReaderAt, size int64, cfg image.Config) (int64, error) {
 	need := full
 	if n > 1 {
 		need = 3 * full
-		if hs[0] == hmax && vs[0] == vmax && hs[1] == hs[2] && vs[1] == vs[2] {
+		// As image/jpeg: chroma planes are smaller only when the ratio is one
+		// image.YCbCr has, which excludes four rows of luma to one of chroma.
+		if hs[0] == hmax && vs[0] == vmax && hs[1] == hs[2] && vs[1] == vs[2] && vmax <= 2*vs[1] {
 			need = full + 2*(64*mxx*hs[1]*myy*vs[1])
 		}
 	}
@@ -164,10 +182,13 @@ func jpegMemory(r io.ReaderAt, size int64, cfg image.Config) (int64, error) {
 // pngLayout returns the bytes per pixel of the picture image/png will return,
 // which a tRNS chunk widens and png.DecodeConfig does not see.
 func pngLayout(r io.ReaderAt, size int64) (bpp int64, interlaced bool, err error) {
-	var ihdr [13]byte
-	if n, _ := r.ReadAt(ihdr[:], 16); n < len(ihdr) {
+	// image/png skips the chunks it does not know, even before IHDR: only an
+	// IHDR that comes first is known to be the one it will read.
+	var first [21]byte
+	if n, _ := r.ReadAt(first[:], 8); n < len(first) || string(first[:8]) != "\x00\x00\x00\x0dIHDR" {
 		return 0, false, fmt.Errorf("%w: a PNG header the estimate cannot read", ErrUnsupportedImage)
 	}
+	ihdr := first[8:]
 	depth, kind := ihdr[8], ihdr[9]
 	// Unless the chunks up to the picture say otherwise: a walk that stops
 	// early keeps the widest picture.
@@ -203,6 +224,7 @@ func pngLayout(r io.ReaderAt, size int64) (bpp int64, interlaced bool, err error
 func webpMemory(r io.ReaderAt, size, w, h int64) (int64, error) {
 	var lossy, lossless, alpha, packedAlpha bool
 	var head [9]byte
+	var data int64 // x/image/vp8 allocates what the chunk declares
 	at, i := int64(12), 0
 	for ; i < maxSegments && at+8 <= size; i++ {
 		n, err := r.ReadAt(head[:], at)
@@ -219,10 +241,17 @@ func webpMemory(r io.ReaderAt, size, w, h int64) (int64, error) {
 			packedAlpha = packedAlpha || n == 9 && head[8]&3 != 0
 		}
 		length := int64(binary.LittleEndian.Uint32(head[4:8]))
+		if string(head[:4]) == "VP8 " {
+			data = max(data, length)
+		}
 		at += 8 + length + length&1
 	}
 	if i == maxSegments { // chunks left unread: assume the worst
 		alpha, packedAlpha = true, true
+		// The decoder stops at the first picture: one seen is the one it reads.
+		if !lossy && !lossless {
+			data = 8 << 24 // the most vp8 reads: eight partitions
+		}
 	} else if !lossy && !lossless {
 		return 0, fmt.Errorf("%w: a WebP without a picture the estimate can find", ErrUnsupportedImage)
 	}
@@ -231,9 +260,9 @@ func webpMemory(r io.ReaderAt, size, w, h int64) (int64, error) {
 	// the images of the other transforms are under one byte per pixel.
 	l := 7*w*h + vp8lTables(size)
 	if lossless {
-		return l, nil
+		return l + data, nil
 	}
-	need := (w + 15) / 16 * ((h + 15) / 16) * 384 // 4:2:0 macroblocks
+	need := data + (w+15)/16*((h+15)/16)*384 // 4:2:0 macroblocks
 	if alpha {
 		need += w * h
 	}
@@ -293,7 +322,7 @@ func check(format string, r io.ReaderAt, size int64, cfg image.Config) error {
 	switch format {
 	case FormatJPEG:
 		scans := 0
-		walkJPEG(r, size, func(marker byte, _ []byte) bool {
+		err := walkJPEG(r, size, func(marker byte, _ []byte) bool {
 			if marker == 0xda {
 				scans++
 			}
@@ -302,6 +331,7 @@ func check(format string, r io.ReaderAt, size int64, cfg image.Config) error {
 		if scans > maxScans {
 			return fmt.Errorf("%w: more than %d JPEG scans", ErrImageTooLarge, maxScans)
 		}
+		return err
 	case FormatTIFF:
 		return checkTIFF(r, size, cfg)
 	}
@@ -357,7 +387,8 @@ func checkTIFF(r io.ReaderAt, size int64, cfg image.Config) error {
 		if got > t.blockBytes {
 			return fmt.Errorf("%w: a TIFF strip or tile holds more than the %d bytes its header says", ErrImageTooLarge, t.blockBytes)
 		}
-		if err != nil {
+		// The decoder reads no further than a whole block.
+		if err != nil && got < t.blockBytes {
 			return fmt.Errorf("%w: a TIFF strip or tile cannot be read: %w", ErrUnsupportedImage, err)
 		}
 	}

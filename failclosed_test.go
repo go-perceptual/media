@@ -2,10 +2,16 @@ package media
 
 import (
 	"bytes"
+	"compress/lzw"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
+	"image/jpeg"
+	"io"
 	"testing"
+
+	"golang.org/x/image/tiff"
 )
 
 // manyValuesTIFF is a 1-bit gray TIFF of one deflated strip which inflates to 8
@@ -116,5 +122,122 @@ func TestAdobeYCbCrJPEGIsNotCountedAsRGB(t *testing.T) {
 	img, _, err := DecodeImage(p, Limits{MaxMemory: n * 3 / 2})
 	if _, ok := img.(*image.YCbCr); err != nil || !ok {
 		t.Errorf("%T, %v", img, err)
+	}
+}
+
+// image/png skips the chunks it does not know, even before IHDR: the header the
+// estimate reads must be the one the decoder reads.
+func TestPNGChunkBeforeIHDR(t *testing.T) {
+	b := pngBytes(t, 2048, 2048, 16, 6, 0, nil, 1)
+	decoy := []byte("teXt\x00\x00\x00\x01\x00\x00\x00\x01\x01\x03\x00\x00\x00")
+	chunk := binary.BigEndian.AppendUint32(nil, uint32(len(decoy)-4))
+	chunk = binary.BigEndian.AppendUint32(append(chunk, decoy...), crc32.ChecksumIEEE(decoy))
+	p := tmpFile(t, append(append(b[:8:8], chunk...), b[8:]...))
+	if _, err := ImageConfig(p, Limits{MaxMemory: 5 << 20}); !errors.Is(err, ErrUnsupportedImage) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Sampling ratios image.YCbCr does not have make image/jpeg keep three full
+// planes.
+func TestJPEGWithoutAStandardRatioHasThreeFullPlanes(t *testing.T) {
+	const n = 64 * 64
+	for luma, want := range map[byte]int64{0x14: 3 * n, 0x24: 3 * n, 0x42: n + n/4, 0x22: n + n/2} {
+		p := tmpFile(t, []byte{
+			0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 64, 0, 64, 3,
+			1, luma, 0, 2, 0x11, 0, 3, 0x11, 0, 0xff, 0xda, 0, 2,
+		})
+		if _, err := ImageConfig(p, Limits{MaxMemory: want}); err != nil {
+			t.Errorf("%#x: at %d bytes: %v", luma, want, err)
+		}
+		if _, err := ImageConfig(p, Limits{MaxMemory: want - 1}); !errors.Is(err, ErrImageTooLarge) {
+			t.Errorf("%#x: at %d bytes less one: %v", luma, want, err)
+		}
+	}
+}
+
+// x/image/vp8 allocates the length the chunk declares before it reads it.
+func TestWebPChunkLengthIsCounted(t *testing.T) {
+	b := readStill(t, "scene.webp")
+	if string(b[12:16]) != "VP8 " {
+		t.Fatalf("%q: not a simple lossy file", b[12:16])
+	}
+	const declared = 128 << 20
+	binary.LittleEndian.PutUint32(b[4:], declared+12)
+	binary.LittleEndian.PutUint32(b[16:], declared)
+	if _, err := ImageConfig(tmpFile(t, b), Limits{MaxMemory: 1 << 20}); !errors.Is(err, ErrImageTooLarge) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// failingFrom reads nothing from the offset on.
+type failingFrom struct {
+	b    []byte
+	from int64
+	err  error
+}
+
+func (f failingFrom) ReadAt(p []byte, off int64) (int, error) {
+	if off >= f.from {
+		return 0, f.err
+	}
+	n, err := bytes.NewReader(f.b[:f.from]).ReadAt(p, off)
+	if err == io.EOF {
+		err = f.err
+	}
+	return n, err
+}
+
+// A walk cut by a read error has not seen the file: what follows may say the
+// picture is converted, or has more scans.
+func TestJPEGReadErrorIsNotTheEndOfTheFile(t *testing.T) {
+	long := app(0xe2, string(make([]byte, 65000)))
+	b := rgbIDsJPEG(t, append(append(long, long...), app(0xee, "Adobe\x00\x64\x00\x00\x00\x00\x00")...), nil)
+	boom := errors.New("boom")
+	r := failingFrom{b, 60000, boom}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []int64{60000, 3} { // inside a segment, and between two
+		r.from = from
+		if _, _, err := decodeMemory(FormatJPEG, r, int64(len(b)), cfg); !errors.Is(err, boom) || !errors.Is(err, ErrUnsupportedImage) {
+			t.Errorf("from %d: decodeMemory: %v", from, err)
+		}
+		if err := check(FormatJPEG, r, int64(len(b)), cfg); !errors.Is(err, boom) {
+			t.Errorf("from %d: check: %v", from, err)
+		}
+	}
+}
+
+// What follows the last byte of a strip does not matter to the decoder.
+func TestTIFFStripWithoutItsEndCode(t *testing.T) {
+	const side, raw = 16, 16 * 16 * 8
+	var z bytes.Buffer
+	w := lzw.NewWriter(&z, lzw.MSB, 8)
+	if _, err := w.Write(make([]byte, raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	strip := z.Bytes()[:z.Len()-1]
+	entries := []entry{
+		{256, 4, side}, {257, 4, side}, {258, 3, 0}, {259, 3, 5}, {262, 3, 2},
+		{273, 4, 0}, {277, 3, 4}, {278, 4, side}, {279, 4, uint32(len(strip))}, {338, 3, 1},
+	}
+	at := uint32(8 + 2 + 12*len(entries) + 4)
+	entries[2].value, entries[5].value = at, at+8
+	b := tiffBytes(nil, entries...)
+	binary.LittleEndian.PutUint32(b[8+2+12*2+4:], 4) // BitsPerSample holds four values
+	for range 4 {
+		b = binary.LittleEndian.AppendUint16(b, 16)
+	}
+	b = append(b, strip...)
+	if _, err := tiff.Decode(bytes.NewReader(b)); err != nil {
+		t.Fatalf("the file does not show the case: %v", err)
+	}
+	if _, _, err := DecodeImage(tmpFile(t, b), Limits{}); err != nil {
+		t.Error(err)
 	}
 }

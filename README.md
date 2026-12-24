@@ -118,8 +118,9 @@ refused, since each one costs a pass over the whole picture.
 
 A header the estimate cannot read as the decoder does is refused with
 `ErrUnsupportedImage` rather than counted as smaller: an unreadable or
-inconsistent TIFF layout, a truncated strip or tile, a TIFF compression the
-decoder does not know, a JPEG frame header, a PNG header or a WebP chunk.
+inconsistent TIFF layout, a strip or tile that stops short of its block, a TIFF
+compression the decoder does not know, a JPEG frame header or a failed read of
+a JPEG, a PNG whose first chunk is not IHDR, or a WebP chunk.
 
 ## Linear PCM
 
