@@ -291,13 +291,16 @@ func checkTIFF(r io.ReaderAt, size int64, cfg image.Config) error {
 	if int64(len(offsets)) < t.blocks || int64(len(counts)) < t.blocks {
 		return nil // the decoder refuses it before reading a block
 	}
+	// Blocks that share their data would be read again and again, by any
+	// compression: all are counted before any is inflated.
 	var total int64
 	for i := range t.blocks {
-		n := int64(counts[i])
-		// Blocks that share their data would be read again and again.
-		if total += n; total > 2*size+t.blocks {
+		if total += int64(counts[i]); total > 2*size+t.blocks {
 			return fmt.Errorf("%w: TIFF blocks add up to more than twice the file", ErrImageTooLarge)
 		}
+	}
+	for i := range t.blocks {
+		n := int64(counts[i])
 		block := io.NewSectionReader(r, int64(offsets[i]), n)
 		var got int64
 		switch t.compression {
