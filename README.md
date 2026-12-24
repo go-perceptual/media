@@ -50,8 +50,10 @@ one that was renamed*.
 
 Two stages, because a tree scan cannot read every file whole:
 
-1. the first 64 KiB — `image.DecodeConfig` settles images, `container.Sniff`
-   settles WAV, FLAC, ADTS, MPEG audio and anything unrecognisable;
+1. the first 64 KiB — the signatures of [still images](#still-images) settle
+   images, `container.Sniff` settles WAV, FLAC, ADTS, MPEG audio and anything
+   unrecognisable (a TIFF is also read where its first directory says, to tell
+   camera RAW apart);
 2. only a container that could hold **either** gets opened properly, and that
    open **streams** rather than slurping, which matters when the candidate is
    a 4 GB film.
@@ -63,6 +65,46 @@ film in two languages shares its pictures.
 `KindOther` is not an error — most of a directory tree is not media. A file
 that *is* media but cannot be read **is** an error, and the two are kept
 distinct because only one of them should make a caller warn.
+
+## Still images
+
+```go
+info, err := media.ImageConfig(path, media.Limits{})     // header only
+img, info, err := media.DecodeImage(path, media.Limits{}) // decoded, turned upright
+```
+
+Use `DecodeImage` rather than `image.Decode`: it applies the orientation and the
+limits, and refuses what would be hashed wrongly.
+
+| format | decoder | orientation applied | not covered |
+| --- | --- | --- | --- |
+| JPEG | `image/jpeg` | EXIF | arithmetic and lossless JPEG |
+| PNG | `image/png` | none (`eXIf` is ignored) | APNG frames after the first |
+| GIF | `image/gif` | none | frames after the first |
+| WebP, lossy and lossless | `golang.org/x/image/webp` | EXIF | animation (refused) |
+| TIFF | `golang.org/x/image/tiff` | tag 274 | pages after the first, BigTIFF, JPEG-in-TIFF, CMYK, YCbCr, floating point, planar |
+| HEIF / HEIC | [go-images/heif](https://github.com/go-images/heif) | `irot`, `imir` (the EXIF item is not applied a second time) | alpha, image sequences, AV1 |
+
+**Only the primary picture is compared.** A Live Photo is its still; the video
+beside it is a separate file. A burst or a multi-item HEIC is its primary item,
+and a sequence stored only as a `moov` track is not decoded.
+
+**AVIF is refused**, and so is **camera RAW**: Canon CR3, and the TIFF-based
+ones (DNG, CR2, NEF, ARW and the like), recognised by their tags rather than
+their name. The first directory of such a file is often a thumbnail, and hashing
+it would compare thumbnails while claiming to compare photographs. The
+recognition is by structure (CR2 marker, DNG version, reduced-resolution or CFA
+first directory, sub-directories beside a camera make); a RAW layout showing
+none of these would be read as a plain TIFF.
+
+`Classify` answers `KindImage` for the formats above, and an error
+(`ErrUnsupportedImage`) for AVIF, RAW and BigTIFF. Animated WebP and the
+unsupported TIFF variants classify as images and fail at `DecodeImage`.
+
+`Limits` bounds an untrusted file before any pixel is allocated: 256 MiB of
+file, 2^26 pixels and 320 MiB of decoded picture by default, each adjustable.
+Errors are `ErrNotImage`, `ErrUnsupportedImage` and `ErrImageTooLarge`. The
+memory figure is an estimate of pixel data, not a bound on the heap.
 
 ## Linear PCM
 
@@ -128,8 +170,8 @@ silently start passing for the wrong reason when that is fixed.
 
 Containers and codecs come from [go-avkit](https://github.com/go-avkit): MP4,
 Matroska/WebM, MPEG-TS, Ogg, WAV, AVI, native FLAC, ADTS and MPEG audio;
-H.264 and H.265 video; FLAC, MP3, Opus, AAC-LC and HE-AAC audio. Images go
-through Go's own decoders: JPEG, PNG and GIF.
+H.264 and H.265 video; FLAC, MP3, Opus, AAC-LC and HE-AAC audio. Images are
+described below.
 
 Resampling is [go-dsp/signal](https://github.com/go-dsp)'s polyphase
 resampler, with SciPy's `resample_poly` semantics.
@@ -148,6 +190,9 @@ decodes and reads exactly like a decoder defect.
 See `go-perceptual/dedupe`'s README for the ffmpeg commands that produced the
 committed files, including why the 180p clip is *derived from* the 360p one
 rather than rendered at that size.
+
+The still fixtures in `testdata/still` are one drawn picture in each format,
+written by `internal/mkfixtures` (HEIC by Apple's `sips`, WebP by `cwebp`).
 
 ## Licence
 
