@@ -61,9 +61,11 @@ func (c *chunks) ReadAt(p []byte, _ int64) (int, error) { return c.Read(p) }
 
 func TestWalkJPEGStops(t *testing.T) {
 	for name, c := range map[string]chunks{
-		"after EOI":             {[]byte("\xff\xd9\xff\xe0\x00\x02")},
+		// Read as a segment, the EOI would have the length 2 and no data.
+		"at EOI":                {[]byte("\xff\xd9\x00\x02")},
 		"on a failed fill byte": {[]byte("\xff"), []byte("\xff\xe0\x00\x02")},
 		"on a failed length":    {[]byte("\xff\xe0\x01"), make([]byte, 300)},
+		"on a length under 2":   {[]byte("\xff\xe0\x00\x01\xff\xe0\x00\x02")},
 	} {
 		walkJPEG(&c, 1<<20, func(marker byte, _ []byte) bool {
 			t.Errorf("%s: marker %#x visited", name, marker)

@@ -46,10 +46,8 @@ func decodeMemory(format string, r io.ReaderAt, size int64, cfg image.Config) (n
 	case FormatWebP:
 		return webpMemory(r, size, w, h), bpp
 	case FormatTIFF:
-		t, err := tiffLayout(r, size, cfg)
-		if err != nil {
-			return w * h * bpp, bpp
-		}
+		// A directory that gives no layout gives no block: the picture alone.
+		t, _ := tiffLayout(r, size, cfg)
 		// The block buffer grows by copying. A block of a power of two bytes
 		// doubles once more when full, and with the buffers left behind that
 		// is four times the block, as measured.
@@ -86,10 +84,8 @@ func walkJPEG(r io.ReaderAt, size int64, fn func(marker byte, data []byte) bool)
 		if _, err := io.ReadFull(b, n[:]); err != nil {
 			return
 		}
+		// Peek refuses the negative length of a segment shorter than its own.
 		length := int(binary.BigEndian.Uint16(n[:])) - 2
-		if length < 0 {
-			return
-		}
 		data, err := b.Peek(length)
 		if err != nil || !fn(c, data) {
 			return
