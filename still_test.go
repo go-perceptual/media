@@ -258,6 +258,10 @@ func TestOversizedHeadersAreRefused(t *testing.T) {
 		"webp": webpHeader(0, 40_000, 40_000),
 		"tiff": grayTIFF(100_000, 100_000, nil),
 		"tile": grayTIFF(16, 16, nil, entry{322, 4, 1 << 20}, entry{323, 4, 1 << 20}),
+		// Dimensions whose product overflows an int on 64-bit too: the PNG and
+		// TIFF decoders refuse these themselves. -1 is written as 0xffffffff.
+		"vast png":  pngHeader(1<<31-1, 1<<31-1),
+		"vast tiff": grayTIFF(-1, -1, nil),
 	} {
 		p := tmpFile(t, b)
 		if _, _, err := DecodeImage(p, Limits{}); !errors.Is(err, ErrImageTooLarge) {

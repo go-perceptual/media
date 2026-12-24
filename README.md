@@ -125,7 +125,8 @@ several samples per pixel whose PlanarConfiguration is present and does not read
 as 1: the decoder ignores the tag.
 
 On a 32-bit build, a picture needing more bytes than an `int` holds is
-`ErrImageTooLarge` whatever `MaxMemory` says.
+`ErrImageTooLarge` whatever `MaxMemory` says. The PNG and TIFF decoders count
+8 bytes a pixel for that, so those two formats stop at 2^28 pixels there.
 
 ## Linear PCM
 

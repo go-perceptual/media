@@ -354,8 +354,14 @@ func classifyError(err error) error {
 	var tiffFeature tiff.UnsupportedError
 	var jpegFeature jpeg.UnsupportedError
 	var pngFeature png.UnsupportedError
+	var tiffFormat tiff.FormatError
 	switch {
-	case errors.Is(err, heif.ErrImageTooLarge), errors.Is(err, heif.ErrFileTooLarge):
+	// The PNG and TIFF decoders refuse, in words of their own, dimensions whose
+	// size in bytes (at 8 a pixel) overflows an int, and TIFF a dimension that
+	// does so by itself.
+	case errors.As(err, &pngFeature) && pngFeature == "dimension overflow",
+		errors.As(err, &tiffFormat) && (tiffFormat == "image too large" || tiffFormat == "IFD value too large"),
+		errors.Is(err, heif.ErrImageTooLarge), errors.Is(err, heif.ErrFileTooLarge):
 		return fmt.Errorf("%w: %w", ErrImageTooLarge, err)
 	case errors.Is(err, heif.ErrUnsupported),
 		errors.As(err, &tiffFeature), errors.As(err, &jpegFeature), errors.As(err, &pngFeature):
