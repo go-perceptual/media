@@ -328,8 +328,15 @@ func inspect(r io.ReaderAt, size int64, lim Limits) (ImageInfo, error) {
 	return info, nil
 }
 
+// heif returns the limits handed to the HEIF reader, none beyond what an int
+// holds: past that it would fail to make a buffer and call the file corrupt, or
+// return a dimension turned negative, instead of saying too large.
 func (l Limits) heif() heif.Limits {
-	return heif.Limits{MaxBytes: l.MaxBytes, MaxPixels: l.MaxPixels, MaxMemory: l.MaxMemory}
+	return heif.Limits{
+		MaxBytes:  min(l.MaxBytes, maxAlloc),
+		MaxPixels: min(l.MaxPixels, maxAlloc),
+		MaxMemory: min(l.MaxMemory, maxAlloc),
+	}
 }
 
 func bytesPerPixel(m color.Model) int64 {
@@ -357,10 +364,11 @@ func classifyError(err error) error {
 	var tiffFormat tiff.FormatError
 	switch {
 	// The PNG and TIFF decoders refuse, in words of their own, dimensions whose
-	// size in bytes (at 8 a pixel) overflows an int, and TIFF a dimension that
-	// does so by itself.
+	// size in bytes (at 8 a pixel) overflows an int, TIFF a tile of such a size
+	// too, and a dimension that does so by itself.
 	case errors.As(err, &pngFeature) && pngFeature == "dimension overflow",
-		errors.As(err, &tiffFormat) && (tiffFormat == "image too large" || tiffFormat == "IFD value too large"),
+		errors.As(err, &tiffFormat) && (tiffFormat == "image too large" ||
+			tiffFormat == "tile size is too large" || tiffFormat == "IFD value too large"),
 		errors.Is(err, heif.ErrImageTooLarge), errors.Is(err, heif.ErrFileTooLarge):
 		return fmt.Errorf("%w: %w", ErrImageTooLarge, err)
 	case errors.Is(err, heif.ErrUnsupported),
@@ -416,6 +424,10 @@ func isStill(path string, head []byte) (bool, error) {
 		// The magic alone is not enough for these: their configuration must
 		// read, as it always had to.
 		_, _, err := image.DecodeConfig(bytes.NewReader(head))
+		// A picture too large for this build is still one: decoding it says so.
+		if errors.Is(classifyError(err), ErrImageTooLarge) {
+			return true, nil
+		}
 		if err == nil || len(head) < HeaderBytes {
 			return err == nil, nil
 		}

@@ -268,6 +268,11 @@ func TestOversizedHeadersAreRefused(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// A PNG this decoder refuses for its size is still a picture, to be refused
+	// as too large and not passed over.
+	if k, err := Classify(tmpFile(t, pngHeader(1<<31-1, 1<<31-1))); k != KindImage || err != nil {
+		t.Errorf("vast png: classified %q, %v", k, err)
+	}
 	// The same refusal for real files under limits they exceed.
 	for _, name := range []string{"scene.jpg", "scene.tiff", "scene.webp", "scene.heic", "turned.jpg"} {
 		for _, lim := range []Limits{{MaxPixels: 1000}, {MaxMemory: 1000}, {MaxBytes: 100}} {
