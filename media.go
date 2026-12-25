@@ -16,6 +16,12 @@
 // by time put a 25 fps and a 30 fps copy on different indices. None of those
 // crash, and none fail a test. They produce two tools that disagree about
 // whether two files are the same, confidently.
+//
+// # Camera RAW
+//
+// Camera RAW is refused when recognised by its markers. A vendor RAW showing
+// none of them is read as a plain TIFF, so it may yield its thumbnail without
+// an error.
 package media
 
 import (

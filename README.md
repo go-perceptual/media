@@ -125,7 +125,13 @@ several samples per pixel whose PlanarConfiguration is present and does not read
 as 1: the decoder ignores the tag.
 
 On a 32-bit build, a picture needing more bytes than an `int` holds is
-`ErrImageTooLarge` whatever `MaxMemory` says.
+`ErrImageTooLarge` whatever `MaxMemory` says. The PNG and TIFF decoders count
+8 bytes a pixel for that, so those two formats stop at 2^28 pixels there. For
+HEIF, `MaxBytes`, `MaxPixels` and `MaxMemory` are lowered to 2^31-1 there before
+the reader sees them. None of this promises that the address space holds what is
+within the limits: buffers that each fit, the file read into memory among them,
+can together exhaust it, and running out of memory ends the Go program rather
+than returning an error.
 
 ## Linear PCM
 

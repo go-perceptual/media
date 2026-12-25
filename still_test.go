@@ -258,11 +258,20 @@ func TestOversizedHeadersAreRefused(t *testing.T) {
 		"webp": webpHeader(0, 40_000, 40_000),
 		"tiff": grayTIFF(100_000, 100_000, nil),
 		"tile": grayTIFF(16, 16, nil, entry{322, 4, 1 << 20}, entry{323, 4, 1 << 20}),
+		// Dimensions whose product overflows an int on 64-bit too: the PNG and
+		// TIFF decoders refuse these themselves. -1 is written as 0xffffffff.
+		"vast png":  pngHeader(1<<31-1, 1<<31-1),
+		"vast tiff": grayTIFF(-1, -1, nil),
 	} {
 		p := tmpFile(t, b)
 		if _, _, err := DecodeImage(p, Limits{}); !errors.Is(err, ErrImageTooLarge) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// A PNG this decoder refuses for its size is still a picture, to be refused
+	// as too large and not passed over.
+	if k, err := Classify(tmpFile(t, pngHeader(1<<31-1, 1<<31-1))); k != KindImage || err != nil {
+		t.Errorf("vast png: classified %q, %v", k, err)
 	}
 	// The same refusal for real files under limits they exceed.
 	for _, name := range []string{"scene.jpg", "scene.tiff", "scene.webp", "scene.heic", "turned.jpg"} {
